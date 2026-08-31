@@ -32,7 +32,9 @@ class SignalProcessor:
         An unrecognizable decision yields ``REVIEW`` rather than a fabricated
         ``Hold``, so a parsing failure is visible instead of masquerading as a
         tradeable neutral signal (#1170). Consumers that map the result onto the
-        5-tier enum should guard with :func:`~tradingagents.agents.utils.rating.is_review`.
+        5-tier enum should use
+        :func:`~tradingagents.agents.utils.rating.as_tradeable_rating` (or guard
+        with :func:`~tradingagents.agents.utils.rating.is_review`).
         """
         rating = extract_rating(full_signal)
         return rating if rating is not None else RATING_REVIEW
