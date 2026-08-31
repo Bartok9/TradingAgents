@@ -35,7 +35,13 @@ from tradingagents.default_config import DEFAULT_CONFIG
 from tradingagents.llm_clients import create_llm_client
 from tradingagents.reporting import write_report_tree
 
-from .checkpointer import checkpoint_step, clear_checkpoint, get_checkpointer, thread_id
+from .checkpointer import (
+    checkpoint_step,
+    classify_checkpoint,
+    clear_checkpoint,
+    get_checkpointer,
+    thread_id,
+)
 from .conditional_logic import ConditionalLogic
 from .propagation import Propagator
 from .reflection import Reflector
@@ -413,9 +419,9 @@ class TradingAgentsGraph:
 
         Returns ``(final_state, signal)`` where ``signal`` is one of the 5-tier
         ratings (Buy / Overweight / Hold / Underweight / Sell) or ``"REVIEW"``
-        when the decision had no parseable rating (#1170); guard with
-        ``tradingagents.agents.utils.rating.is_review`` before mapping it to the
-        PortfolioRating enum.
+        when the decision had no parseable rating (#1170); use
+        ``tradingagents.agents.utils.rating.as_tradeable_rating`` (or
+        ``is_review``) before mapping it to the PortfolioRating enum.
         """
         self.ticker = company_name
 
@@ -438,24 +444,45 @@ class TradingAgentsGraph:
         this so ``--checkpoint`` actually resumes (#1249); previously the setup
         lived only inside ``propagate`` and the CLI streamed the checkpointer-less
         graph, making the flag a no-op.
+
+        Only an *interrupted* checkpoint is resumed. A completed leftover (graph
+        finished but clear-on-success never ran) is discarded so the CLI stream
+        path does not yield zero chunks / empty reports. Corrupt DBs are purged
+        inside :func:`get_checkpointer`. Wrong ticker/date/graph-shape never
+        match this thread id (#1089).
         """
         self._resuming = False
         if not self.config.get("checkpoint_enabled"):
             return None
         signature = self._run_signature(asset_type)
-        self._checkpointer_ctx = get_checkpointer(self.config["data_cache_dir"], company_name)
+        cache_dir = self.config["data_cache_dir"]
+        trade_date_s = str(trade_date)
+        self._checkpointer_ctx = get_checkpointer(cache_dir, company_name)
         saver = self._checkpointer_ctx.__enter__()
         self.graph = self.workflow.compile(checkpointer=saver)
 
-        step = checkpoint_step(
-            self.config["data_cache_dir"], company_name, str(trade_date), signature
-        )
-        self._resuming = step is not None
-        if step is not None:
-            logger.info("Resuming from step %d for %s on %s", step, company_name, trade_date)
+        kind = classify_checkpoint(cache_dir, company_name, trade_date_s, signature)
+        if kind == "completed":
+            # Finished thread left behind (crash after END, before clear).
+            # Resuming it via stream() yields no chunks — start fresh instead.
+            clear_checkpoint(cache_dir, company_name, trade_date_s, signature)
+            logger.info(
+                "Discarded completed checkpoint for %s on %s; starting fresh",
+                company_name,
+                trade_date_s,
+            )
+        elif kind == "interrupted":
+            step = checkpoint_step(cache_dir, company_name, trade_date_s, signature)
+            self._resuming = True
+            logger.info(
+                "Resuming from step %s for %s on %s",
+                step,
+                company_name,
+                trade_date_s,
+            )
         else:
-            logger.info("Starting fresh for %s on %s", company_name, trade_date)
-        return thread_id(company_name, str(trade_date), signature)
+            logger.info("Starting fresh for %s on %s", company_name, trade_date_s)
+        return thread_id(company_name, trade_date_s, signature)
 
     def checkpoint_input(self, init_state):
         """The value to stream/invoke: ``None`` to resume an existing checkpoint,

@@ -13,6 +13,7 @@ import pytest
 from tradingagents.agents.utils.rating import (
     RATING_REVIEW,
     RATINGS_5_TIER,
+    as_tradeable_rating,
     extract_rating,
     is_review,
     parse_rating,
@@ -56,8 +57,10 @@ class TestParseRating:
         )
         assert parse_rating(text) == "Sell"
 
-    def test_no_rating_returns_default(self):
-        assert parse_rating("No clear directional signal at this time.") == "Hold"
+    def test_no_rating_returns_review_not_hold(self):
+        # #1170: unparseable must not silently become a tradeable Hold.
+        assert parse_rating("No clear directional signal at this time.") == RATING_REVIEW
+        assert parse_rating("No clear directional signal at this time.") != "Hold"
 
     def test_no_rating_custom_default(self):
         assert parse_rating("Plain prose.", default="Underweight") == "Underweight"
@@ -98,6 +101,7 @@ class TestSignalProcessor:
         assert signal == RATING_REVIEW
         assert is_review(signal)
         assert signal not in RATINGS_5_TIER
+        assert as_tradeable_rating(signal) is None
 
     def test_fullwidth_colon_is_parsed_not_reviewed(self):
         # #1170: `Rating：Overweight` (fullwidth colon) used to defeat the regex
@@ -116,10 +120,38 @@ class TestExtractRating:
         # substrings inside larger words must not match
         assert extract_rating("The buyer was holding shares.") is None
 
-    def test_parse_rating_keeps_silent_default_for_compat(self):
-        # parse_rating (used by the memory log) intentionally keeps Hold default.
-        assert parse_rating("No rating here.") == "Hold"
+    def test_parse_rating_defaults_to_review(self):
+        # Compatibility path must not invent a tradeable Hold (#1170 residual).
+        assert parse_rating("No rating here.") == RATING_REVIEW
         assert parse_rating("No rating here.", default="Underweight") == "Underweight"
+
+
+@pytest.mark.unit
+class TestReviewIsNonTradeable:
+    """REVIEW must not be mappable onto the 5-tier enum / position sizing even
+    when a caller forgets ``is_review`` and goes through the tradeable helper."""
+
+    def test_as_tradeable_rating_rejects_review(self):
+        assert as_tradeable_rating(RATING_REVIEW) is None
+        assert as_tradeable_rating("Hold") == "Hold"
+        assert as_tradeable_rating("Buy") == "Buy"
+
+    def test_portfolio_rating_enum_rejects_review(self):
+        from tradingagents.agents.schemas import PortfolioRating
+
+        with pytest.raises(ValueError):
+            PortfolioRating(RATING_REVIEW)
+        # Forgotten is_review() + as_tradeable_rating still cannot produce a tier.
+        tradeable = as_tradeable_rating(RATING_REVIEW)
+        assert tradeable is None
+        with pytest.raises((TypeError, ValueError)):
+            PortfolioRating(tradeable)
+
+    def test_process_signal_review_is_not_in_five_tier(self):
+        signal = SignalProcessor().process_signal("garbage output")
+        assert signal == RATING_REVIEW
+        assert as_tradeable_rating(signal) is None
+        assert signal not in RATINGS_5_TIER
 
 
 @pytest.mark.unit

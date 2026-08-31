@@ -105,6 +105,37 @@ class TestCheckpointResume(unittest.TestCase):
         self.assertEqual(result["count"], 11)
 
 
+    def test_completed_checkpoint_is_not_resumable(self):
+        """A finished thread must classify as completed, not interrupted."""
+        from tradingagents.graph.checkpointer import classify_checkpoint
+
+        builder = _build_graph()
+        tid = thread_id(self.ticker, self.date)
+        cfg = {"configurable": {"thread_id": tid}}
+        with get_checkpointer(self.tmpdir, self.ticker) as saver:
+            graph = builder.compile(checkpointer=saver)
+            graph.invoke({"count": 0}, config=cfg)
+
+        self.assertEqual(
+            classify_checkpoint(self.tmpdir, self.ticker, self.date), "completed"
+        )
+        self.assertFalse(has_checkpoint(self.tmpdir, self.ticker, self.date))
+        self.assertIsNone(checkpoint_step(self.tmpdir, self.ticker, self.date))
+
+    def test_corrupt_db_is_purged_on_open(self):
+        from pathlib import Path
+
+        from tradingagents.graph.checkpointer import _db_path, classify_checkpoint
+
+        db = _db_path(self.tmpdir, self.ticker)
+        db.write_text("garbage", encoding="utf-8")
+        self.assertIsNone(classify_checkpoint(self.tmpdir, self.ticker, self.date))
+        # Opening the checkpointer replaces the corrupt file with a usable DB.
+        with get_checkpointer(self.tmpdir, self.ticker) as saver:
+            self.assertIsNotNone(saver)
+        self.assertTrue(Path(db).exists())
+        self.assertGreater(Path(db).stat().st_size, 0)
+
     def test_different_date_starts_fresh(self):
         """A different date must NOT resume from an existing checkpoint."""
         global _should_crash

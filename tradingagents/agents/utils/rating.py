@@ -10,8 +10,9 @@ Centralising it here avoids drift between those call sites.
 
 ``extract_rating`` returns ``None`` when no rating can be found, so the graph can
 surface an explicit ``REVIEW`` signal instead of a fabricated ``Hold`` (#1170).
-``parse_rating`` keeps the legacy silent-default behaviour for callers (e.g. the
-memory log) that need a rating string regardless.
+``parse_rating`` returns ``REVIEW`` by default for the same reason: an
+unparseable decision must not silently become a tradeable Hold on any path
+(memory log, compatibility callers, or signal consumers).
 """
 
 from __future__ import annotations
@@ -27,7 +28,8 @@ RATINGS_5_TIER: tuple[str, ...] = (
 # Signal emitted when the model's decision has no recognizable rating. It is not
 # a tradeable position: it flags output that needs a human/re-run rather than
 # silently degrading to Hold. Callers that map the signal onto the 5-tier enum
-# (e.g. ``PortfolioRating(signal)``) should guard with ``is_review`` first.
+# (e.g. ``PortfolioRating(signal)``) should guard with ``is_review`` first, or
+# use :func:`as_tradeable_rating` which returns ``None`` for REVIEW.
 RATING_REVIEW = "REVIEW"
 
 _RATING_SET = {r.lower() for r in RATINGS_5_TIER}
@@ -66,13 +68,13 @@ def extract_rating(text: str) -> str | None:
     return None
 
 
-def parse_rating(text: str, default: str = "Hold") -> str:
+def parse_rating(text: str, default: str = RATING_REVIEW) -> str:
     """Extract a 5-tier rating, falling back to ``default`` when none is found.
 
-    Legacy convenience wrapper: it always returns a rating string, so an
-    unparseable decision silently becomes ``default`` (``Hold``). Callers that
-    must distinguish "no rating" from a real Hold should use
-    :func:`extract_rating` (or the graph's REVIEW-surfacing signal) instead.
+    Default is ``REVIEW`` (not ``Hold``): an unparseable decision must stay
+    visibly non-tradeable rather than masquerading as a neutral position
+    (#1170). Pass ``default="Hold"`` only when a caller explicitly wants the
+    old silent-Hold behaviour.
     """
     rating = extract_rating(text)
     return rating if rating is not None else default
@@ -81,3 +83,22 @@ def parse_rating(text: str, default: str = "Hold") -> str:
 def is_review(signal: str) -> bool:
     """Whether a signal is the non-tradeable REVIEW sentinel (#1170)."""
     return signal == RATING_REVIEW
+
+
+def as_tradeable_rating(signal: str) -> str | None:
+    """Return a 5-tier rating, or ``None`` when the signal is not tradeable.
+
+    ``REVIEW`` and any value outside the 5-tier scale yield ``None``. Prefer
+    this (or :func:`is_review`) before mapping a process_signal result onto
+    ``PortfolioRating`` / position sizing so a forgotten REVIEW check cannot
+    treat a parse failure as a tradeable Hold or other tier.
+    """
+    if not signal or is_review(signal):
+        return None
+    if signal in RATINGS_5_TIER:
+        return signal
+    # Tolerate capitalization drift from external callers.
+    for tier in RATINGS_5_TIER:
+        if signal.lower() == tier.lower():
+            return tier
+    return None

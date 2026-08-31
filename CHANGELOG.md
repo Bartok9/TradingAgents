@@ -35,12 +35,16 @@ decision signals, working CLI checkpoint resume, and the GPT-5.6 / GLM-5.3 model
   an empty opponent response, fabricating the other side; all five debators now
   open with their own case when no opponent has spoken. (#1176)
 - **Silent Hold.** An unparseable Portfolio Manager rating (including a fullwidth
-  colon) was coerced to a tradeable Hold; it now surfaces a `REVIEW` sentinel,
-  with `parse_rating` keeping its silent default for compatibility callers. (#1170)
+  colon) was coerced to a tradeable Hold; it now surfaces a `REVIEW` sentinel
+  on the signal path, memory log, and `parse_rating` default. Use
+  `as_tradeable_rating` (or `is_review`) before mapping onto the 5-tier enum so
+  a forgotten REVIEW check cannot treat a parse failure as tradeable. (#1170)
 - **`--checkpoint` was a no-op on the CLI.** Checkpoint setup lived only in
   `propagate()`; the CLI streamed the checkpointer-less graph. The lifecycle is
   now shared, and a resume feeds `None` so LangGraph continues the interrupted
-  run instead of duplicating messages. (#1249)
+  run instead of duplicating messages. Completed leftovers and corrupt SQLite
+  DBs are discarded so a stale finished thread cannot stream an empty result.
+  (#1249)
 - **DeepSeek via OpenRouter.** `deepseek/<id>` fell through to default
   capabilities and had object-form `tool_choice` forced on it; the official
   namespace is stripped so it reuses the native DeepSeek quirks. (#1199)

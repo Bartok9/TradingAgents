@@ -153,3 +153,73 @@ def test_cli_style_usage_saves_then_resumes():
 
         # Cleared on success -> a later run starts fresh.
         assert checkpoint_step(tmp, "AAPL", "2026-05-08", sig) is None
+
+
+@pytest.mark.unit
+def test_completed_checkpoint_is_discarded_not_resumed():
+    """A finished thread left behind (clear-on-success skipped) must not resume.
+
+    CLI ``stream(None)`` on a completed checkpoint yields zero chunks and an
+    empty report merge; begin_checkpoint discards it and starts fresh.
+    """
+    global _should_crash
+    _should_crash = False
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg_args = ("AAPL", "2026-05-08", "stock")
+        g1 = _bare_graph(tmp)
+        tid = g1.begin_checkpoint(*cfg_args)
+        try:
+            # Complete the graph but skip clear_checkpoint_on_success.
+            result = g1.graph.invoke(
+                {"count": 0}, config={"configurable": {"thread_id": tid}}
+            )
+            assert result["count"] == 11
+        finally:
+            g1.end_checkpoint()
+
+        from tradingagents.graph.checkpointer import classify_checkpoint
+
+        sig = g1._run_signature("stock")
+        assert classify_checkpoint(tmp, "AAPL", "2026-05-08", sig) == "completed"
+        assert checkpoint_step(tmp, "AAPL", "2026-05-08", sig) is None  # not resumable
+
+        g2 = _bare_graph(tmp)
+        tid2 = g2.begin_checkpoint(*cfg_args)
+        try:
+            assert tid2 == tid
+            assert g2._resuming is False
+            assert classify_checkpoint(tmp, "AAPL", "2026-05-08", sig) is None
+            # Fresh run with initial state, not None-resume of the finished thread.
+            assert g2.checkpoint_input({"count": 0}) == {"count": 0}
+            result = g2.graph.invoke(
+                {"count": 0}, config={"configurable": {"thread_id": tid2}}
+            )
+            assert result["count"] == 11
+        finally:
+            g2.end_checkpoint()
+
+
+@pytest.mark.unit
+def test_corrupt_checkpoint_db_is_purged_and_starts_fresh():
+    from pathlib import Path
+
+    from tradingagents.graph.checkpointer import _db_path, classify_checkpoint
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db = _db_path(tmp, "AAPL")
+        db.write_text("NOT A SQLITE DATABASE", encoding="utf-8")
+        assert classify_checkpoint(tmp, "AAPL", "2026-05-08", "sig") is None
+
+        g = _bare_graph(tmp)
+        tid = g.begin_checkpoint("AAPL", "2026-05-08", "stock")
+        try:
+            assert tid is not None
+            assert g._resuming is False
+            # DB was replaced with a usable empty store.
+            assert Path(db).exists()
+            result = g.graph.invoke(
+                {"count": 0}, config={"configurable": {"thread_id": tid}}
+            )
+            assert result["count"] == 11
+        finally:
+            g.end_checkpoint()
